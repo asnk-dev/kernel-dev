@@ -33,7 +33,44 @@ CONFIG_SENSORS_ASUS_EC=m
 CONFIG_SENSORS_NCT6775=m
 ```
 
-Neither `asus_ec_sensors` nor `nct6775` was loaded during the investigation. The only ASUS hwmon device was the effectively empty `eeepc-wmi` device named `asus`.
+Neither `asus_ec_sensors` nor `nct6775` was loaded during the initial investigation. The only ASUS hwmon device was the effectively empty `eeepc-wmi` device named `asus`.
+
+### Post-reboot `nct6775` test
+
+After configuring `nct6775` to load at boot, the module initialized successfully without resource-conflict or WMI-access errors:
+
+```text
+nct6775: Found NCT6796D-S/NCT6799D-R or compatible chip at 0x2e:0x290
+```
+
+The expected hwmon device appeared:
+
+```text
+/sys/devices/platform/nct6775.656/hwmon/...: nct6799
+```
+
+Observed active fan channels were approximately:
+
+```text
+fan2: 987-1009 RPM
+fan3: 920-937 RPM
+fan7: 2611-2616 RPM
+```
+
+`fan1` and `fan4` through `fan6` returned zero, which is consistent with unused headers or board-specific channel routing.
+
+The driver also exposed 18 raw voltage channels and multiple temperatures. Notable temperature readings were:
+
+```text
+SYSTIN:       44°C
+AUXTIN0:      29°C
+TSI0_TEMP:    64-67°C
+AUXTIN5:     -61°C
+```
+
+`TSI0_TEMP` tracked `k10temp`'s CPU temperature during repeated reads, supporting that the NCT6799D access path is functioning. `AUXTIN5` at -61°C and the zero-valued PCH channels are invalid or unused inputs and should not be treated as real sensors. `CPUTIN` should also be ignored on ASUS boards as documented in `Documentation/hwmon/nct6775.rst`.
+
+This confirms that the missing fan and voltage functionality was a module-loading/configuration problem, not a missing kernel board entry. Labels and voltage scaling may still require an lm-sensors board configuration. `asus_ec_sensors` remained unloaded, as expected without the proposed DMI patch.
 
 ## 1. Fans and voltages: existing `nct6775` support
 
