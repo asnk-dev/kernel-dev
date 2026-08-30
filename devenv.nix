@@ -57,9 +57,10 @@ in
     sparseForKernel
 
     # Workflow and editor tooling.
+    uv
+    b4
     git
     just
-    uv
     taplo
     esbonio
     yaml-language-server
