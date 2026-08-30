@@ -59,6 +59,7 @@ in
     # Workflow and editor tooling.
     uv
     b4
+    nh
     git
     just
     taplo
