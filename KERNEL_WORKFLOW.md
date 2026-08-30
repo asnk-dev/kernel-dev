@@ -1,10 +1,11 @@
 # Generic Linux Kernel Development Workflow
 
 This document describes the complete workflow for developing unrelated kernel
-changes across multiple Linux branches and subsystems. It covers branch setup,
-configuration, focused and full builds, validation, commit-to-patch conversion,
-applying patches, Nix derivation builds, and testing the resulting kernel in a
-NixOS generation.
+changes across multiple Linux branches and subsystems. It uses `b4 prep` to
+create and manage development branches and patch-series metadata, and `b4` to
+check, export, send, and apply patches. It also covers configuration, focused
+and full builds, validation, Nix derivation builds, and testing the resulting
+kernel in a NixOS generation.
 
 The build system never writes generated files into `linux/`. The editable
 checkout remains a normal Git repository, while generated source and build
@@ -36,7 +37,7 @@ This allows branches for different subsystems to retain separate configs and
 incremental outputs. When you return to a branch, its previous build output is
 reused.
 
-## Step 1: Create or select a Linux development branch
+## Step 1: Create or select a b4-managed Linux development branch
 
 Check the Linux repository before changing branches:
 
@@ -45,24 +46,52 @@ git -C linux status --short --branch
 ```
 
 The working tree should be clean unless the uncommitted changes are the work
-you intend to keep. Select an existing branch:
+you intend to keep. Choose the base expected by the subsystem maintainer. A
+networking change, for example, may need a different base from a filesystem or
+hardware-monitoring change. The build system does not impose a base branch.
+
+Create and check out a managed branch with `b4 prep` from inside the Linux
+repository:
 
 ```console
-git -C linux switch <branch-name>
+cd linux
+b4 prep --new <series-name> --fork-point <base-revision>
+cd ..
 ```
 
-Or create a new branch from the appropriate subsystem or upstream base:
+`b4 prep` records the fork point and patch-series metadata. The resulting
+branch name normally uses the configured b4 branch prefix, such as
+`b4/<series-name>`; do not assume the exact name before checking it:
 
 ```console
-git -C linux switch --create <branch-name> <base-revision>
+git -C linux status --short --branch
 ```
 
-Choose the base expected by the subsystem maintainer. A networking change, for
-example, may need a different base from a filesystem or hardware-monitoring
-change. The build system does not impose a base branch.
+To resume an existing b4-managed series, switch to its branch normally:
 
-Do not reuse one commit for unrelated fixes. Keep logically independent changes
-on separate branches or in a clearly structured patch series.
+```console
+git -C linux switch <b4-branch-name>
+```
+
+After the series contains commits, inspect the metadata and tracked range:
+
+```console
+(cd linux && b4 prep --show-info)
+```
+
+If work began on an ordinary Git branch, switch to that branch and enroll it
+once, explicitly naming the intended fork point when its configured upstream
+is not the correct base:
+
+```console
+cd linux
+b4 prep --enroll <base-revision>
+cd ..
+```
+
+Do not enroll a branch until its base has been verified. Do not reuse one
+series for unrelated fixes; create a separate b4 branch for each logically
+independent change or patch series.
 
 ## Step 2: Enter the Devenv development environment
 
@@ -351,104 +380,121 @@ git -C linux show --check --stat HEAD
 git -C linux log -1 --format=full
 ```
 
-For a series:
+For the b4-tracked series, validate both the commits and b4's assembled
+submission:
 
 ```console
 just checkpatch-commit <base>..HEAD
+(cd linux && b4 prep --check)
 ```
 
 Kernel commits intended for submission should have a concise
 subsystem-oriented subject, a useful explanation, and the author's
 `Signed-off-by:` trailer. Keep unrelated fixes in separate commits.
 
-## Step 10: Convert commits into patches
+## Step 10: Manage, export, and send patches with b4
 
-Use `git format-patch`, not `git diff`, to convert commits into submission-ready
-patch files. `format-patch` preserves the subject, body, author, date, and
-trailers.
-
-Export the latest commit into `patches/<profile>/`:
+Use the metadata and fork point maintained by `b4 prep` instead of manually
+constructing a `git format-patch` range. Inspect the current revision and edit
+the cover letter when needed:
 
 ```console
-just patch HEAD
+(cd linux && b4 prep --show-revision)
+(cd linux && b4 prep --edit-cover)
 ```
 
-Export a specific commit:
+Populate the cover letter's recipients from the kernel maintainer information,
+then review and adjust its `To:` and `Cc:` trailers:
 
 ```console
-just patch <commit-hash>
+(cd linux && b4 prep --auto-to-cc)
+(cd linux && b4 prep --edit-cover)
 ```
 
-The recipe prints the generated filename. Use `just info` to confirm the patch
-directory, then validate the output:
+Confirm the active profile with `just info`, then export the complete tracked
+series through b4:
+
+```console
+mkdir -p patches/<profile>
+(cd linux && b4 prep --format-patch ../patches/<profile>)
+```
+
+Validate and read every generated patch, including the cover letter for a
+multi-patch series:
 
 ```console
 just checkpatch-file patches/<profile>/0001-description.patch
 ```
 
-The direct Git equivalent is:
+A successful source build does not guarantee that the commit messages,
+trailers, recipients, cover letter, or patch ordering are correct. Run b4's
+series checks again immediately before sending:
 
 ```console
-git -C linux format-patch -1 <commit-hash> -o ../patches
+(cd linux && b4 prep --check)
 ```
 
-Export every commit from a chosen base through `HEAD`:
+Inspect exactly what b4 would send without contacting recipients:
 
 ```console
-just patch-series <base-revision>
+(cd linux && b4 send --dry-run)
 ```
 
-For example:
+After verifying the output and recipient list, send from the managed branch:
 
 ```console
-just patch-series origin/master
+(cd linux && b4 send)
 ```
 
-The direct equivalent is:
+For a revised series, amend or rebase the commits on the same managed branch,
+update the cover letter with the changes since the previous revision, and
+review b4's range diff before sending again:
 
 ```console
-git -C linux format-patch <base-revision>..HEAD -o ../patches
+(cd linux && b4 prep --compare-to v1)
+(cd linux && b4 prep --check)
+(cd linux && b4 send --dry-run)
+(cd linux && b4 send)
 ```
 
-Review every generated file before submission. A successful source build does
-not guarantee that the commit message, trailers, or patch-series ordering are
-correct.
+Replace `v1` with the revision being compared. b4 records sent revisions and
+manages the reroll state; avoid manually renaming patch subjects or maintaining
+revision counters outside b4.
 
-## Step 11: Apply a formatted patch to another branch
+## Step 11: Apply a patch or series with b4
 
-Capture the patch's absolute path before switching branches:
-
-```console
-PATCH=$(realpath patches/<source-profile>/0001-description.patch)
-```
-
-Confirm that the target checkout has no unrelated changes, switch branches,
-and apply the patch as a commit:
+For a series posted to a public-inbox archive, use the message ID of the cover
+letter or any patch in the thread. Confirm that the checkout is clean, switch
+to the intended target branch, and let b4 retrieve and apply the series:
 
 ```console
 git -C linux status --short
 git -C linux switch <target-branch>
-git -C linux am --3way "$PATCH"
+(cd linux && b4 shazam --check <message-id>)
 ```
 
-`git am` is preferred for a `format-patch` file because it recreates the commit
-and preserves its metadata. `--3way` allows Git to use commit ancestry when a
-normal context application is insufficient.
+Use `--use-version <N>` when the thread contains several revisions and the
+latest revision is not the one required. b4 assembles the series, applies
+follow-up trailers, runs configured checks, and creates the commits.
 
-If conflicts occur, resolve the files and continue:
+To apply a local patch or mbox instead, capture its absolute path before
+changing directories and pass it to b4:
 
 ```console
-git -C linux add <resolved-files>
-git -C linux am --continue
+PATCH=$(realpath patches/<source-profile>/0001-description.patch)
+(cd linux && b4 shazam --check --use-local-mbox "$PATCH")
 ```
 
-Cancel the application if the target base is wrong:
+Inspect the resulting commits and working tree immediately:
 
 ```console
-git -C linux am --abort
+git -C linux status --short
+git -C linux log --oneline --decorate -5
+git -C linux show --check --stat HEAD
 ```
 
-To apply only the diff and leave it uncommitted:
+If a local patch must be applied only as an uncommitted diff, use `git apply`
+explicitly instead of `b4 shazam`:
 
 ```console
 git -C linux apply --check "$PATCH"
@@ -660,15 +706,22 @@ otherwise intentionally preserved:
 git -C linux status --short
 ```
 
-Switch and verify the new automatically selected profile:
+Switch to the other b4-managed branch and verify both its series revision and
+the automatically selected build profile:
 
 ```console
-git -C linux switch <another-branch>
+git -C linux switch <another-b4-branch>
+(cd linux && b4 prep --show-revision)
 just info
 just config
 ```
 
-The previous branch's `build/<profile>/`, staged output, patches, and Nix result
+Once the branch contains commits, use `b4 prep --show-info` for the complete
+series metadata and tracked range.
+
+Create new development branches with `b4 prep --new`, as described in Step 1,
+rather than with `git switch --create`. The previous branch's
+`build/<profile>/`, staged output, patches, b4 revision metadata, and Nix result
 remain separate. `.kernel-source/` is synchronized to the new branch on the
 next recipe invocation.
 
