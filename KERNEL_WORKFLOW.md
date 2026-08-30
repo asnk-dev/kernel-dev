@@ -76,8 +76,44 @@ git -C linux fetch <remote>
 This workflow intentionally does not prescribe a merge or reset. Verify the
 exact `<base-revision>` before creating the patch branch.
 
-**Continue only when:** the working tree is understood and
-`<base-revision>` resolves to the intended upstream commit.
+Keep the personal fork and upstream trees as separate remotes. The recommended
+layout is:
+
+- `origin`: your writable personal fork, used only for publishing branches;
+- `mainline`: the main Linux tree;
+- a subsystem name such as `hwmon`: the maintainer tree used as the patch base.
+
+Inspect the URLs before changing them:
+
+```console
+git -C linux remote -v
+git -C linux remote get-url origin
+```
+
+If `origin` currently names an upstream or subsystem tree, preserve that tree
+under a descriptive remote name and point `origin` at the personal fork. Skip
+the `remote add` command when that descriptive remote already exists:
+
+```console
+git -C linux remote add <subsystem> <upstream-or-maintainer-url>
+git -C linux remote set-url origin <personal-fork-url>
+git -C linux remote -v
+```
+
+Fetch patch bases from the appropriate upstream remote, for example
+`hwmon/hwmon-next`, but push personal branches only to `origin`:
+
+```console
+git -C linux fetch hwmon
+git -C linux push -u origin <b4-branch-name>
+```
+
+Changing a Git remote does not change b4 email recipients; those are reviewed
+later with `b4 prep --auto-to-cc` and `b4 prep --edit-cover`.
+
+**Continue only when:** the working tree is understood,
+`<base-revision>` resolves to the intended upstream commit, and `origin` is the
+intended writable personal fork.
 
 ### 3. Create one b4 branch for one logical series
 
@@ -94,10 +130,28 @@ Verify what b4 created:
 ```console
 git -C linux status --short --branch
 (cd linux && b4 prep --show-revision)
+(cd linux && b4 prep --show-info)
 ```
 
 The branch normally has a name such as `b4/<series-name>`. Do not combine
 unrelated fixes in one series.
+
+With b4's `commit` cover strategy, `b4 prep --new` also creates an empty
+cover/tracking commit whose subject initially starts with `EDITME:`. That
+commit stores b4 metadata; it is not the source patch. Leave it in place and
+create the source commit in Step 8. In particular, do **not** amend the
+cover/tracking commit into the source commit. Doing so makes b4 treat the
+source change as its fork point and produces an empty patch range.
+
+You can identify the configured strategy and inspect the initial commit with:
+
+```console
+branch=$(git -C linux branch --show-current)
+git -C linux config --get "branch.$branch.b4-prep-cover-strategy"
+git -C linux show --stat --oneline HEAD
+```
+
+For the `commit` strategy, the initial commit should have no source-file diff.
 
 To resume an existing series instead:
 
@@ -116,6 +170,58 @@ git -C linux switch <existing-branch>
 
 **Continue only when:** `git status` names the intended branch and b4 recognizes
 it as a managed series.
+
+#### Apply existing work to the b4 series
+
+Do not apply source changes *to* b4's empty cover/tracking commit. Apply them in
+the working tree while the b4 branch is checked out, validate them, and create
+a new source commit in Step 8.
+
+For an existing patch file:
+
+```console
+git -C linux apply --check /path/to/change.patch
+git -C linux apply /path/to/change.patch
+git -C linux status --short
+git -C linux diff
+```
+
+For changes stored in an existing Git commit, apply the diff without creating
+a commit automatically, then review and commit it in Step 8:
+
+```console
+git -C linux cherry-pick --no-commit <source-commit>
+git -C linux diff --cached --check
+git -C linux diff --cached
+# Continue with builds, then use git commit -s in Step 8.
+```
+
+If the existing ordinary branch already contains the complete intended series,
+prefer the `b4 prep --enroll <base-revision>` path described above instead of
+copying its commits to another branch.
+
+If the empty cover/tracking commit was accidentally amended before the series
+was sent, stop and inspect the reflog:
+
+```console
+git -C linux reflog --oneline
+```
+
+Recovering it means rewriting the branch: restore the original empty tracking
+commit, retain the source diff in the index or working tree, and create a new
+signed source commit after it. Verify the result with:
+
+```console
+git -C linux log --graph --oneline -3
+(cd linux && b4 prep --show-info)
+(cd linux && b4 prep --check)
+```
+
+The series range must start after the empty tracking commit and contain every
+source patch. If the malformed branch was pushed, its corrected replacement
+requires an intentional force-with-lease update. If it was already emailed,
+do not rewrite the sent revision; prepare the correction using b4's revision
+workflow in Step 12.
 
 ### 4. Select and verify the branch build profile
 
@@ -162,9 +268,23 @@ Use `y` for code that must be built in and `m` for a reloadable module. Run
 **Continue only when:** `just info` shows the intended profile and all options
 needed to compile the changed code are enabled appropriately.
 
-### 5. Make one focused source change
+### 5. Edit one focused source change
 
-Edit only files under `linux/`. Follow the nearest code, subsystem rules,
+At this stage, edit the implementation and documentation files for the patch.
+Edit only files under `linux/`; do not edit `.kernel-source/` or `build/`.
+For example:
+
+```console
+$EDITOR linux/drivers/subsystem/example.c
+$EDITOR linux/Documentation/subsystem/example.rst
+```
+
+These edits must remain uncommitted while they are built and reviewed in Steps
+6 and 7. If b4 created an empty cover/tracking commit in Step 3, leave that
+commit unchanged—do not use `git commit --amend` to put the source changes into
+it.
+
+Follow the nearest code, subsystem rules,
 `linux/Documentation/process/coding-style.rst`, and
 `linux/Documentation/process/submitting-patches.rst`.
 
@@ -196,7 +316,14 @@ just target-check drivers/subsystem/example.o
 
 `target-check` adds `W=1` and sparse analysis.
 
-For an enabled module directory:
+A fresh profile does not have `Module.symvers`. The `modules_prepare` target
+creates generated headers but deliberately does not create kernel symbol
+version data. Therefore, on a fresh profile, build individual objects here and
+do not run `just module*` until after the complete build in Step 7.
+
+If this exact branch profile and config already completed `just build` and its
+`build/<profile>/Module.symvers` is still present, focused module validation is
+also available:
 
 ```console
 just module drivers/subsystem
@@ -204,13 +331,9 @@ just module-check drivers/subsystem
 just module-llvm drivers/subsystem
 ```
 
-For several affected module directories:
-
-```console
-just validate \
-  drivers/subsystem-one \
-  drivers/subsystem-two
-```
+Do not use `KBUILD_MODPOST_WARN=1` to bypass a missing `Module.symvers`; that
+only hides invalid module-link results. Do not copy symbol data from another
+branch or config.
 
 For several individual objects:
 
@@ -235,11 +358,22 @@ just checkpatch
 just validate
 ```
 
-Then build the configured kernel normally:
+Then build the configured kernel normally. Besides validating the configured
+kernel, this creates the active profile's `Module.symvers`:
 
 ```console
 just build
 ```
+
+After that complete build, run module-level checks for each affected module
+directory when applicable:
+
+```console
+just module-check drivers/subsystem
+```
+
+The module command must use the same branch profile and config that produced
+`Module.symvers`; verify the paths with `just info` if there is any doubt.
 
 Optionally verify Clang/LLVM compatibility:
 
@@ -305,7 +439,8 @@ commit message or cover letter.
 
 ### 8. Create and inspect the kernel commit
 
-Review the final unstaged/staged diff, then commit with a sign-off:
+Review the final unstaged/staged diff, then create a **new** source commit
+with a sign-off:
 
 ```console
 git -C linux diff --check
@@ -315,6 +450,11 @@ git -C linux diff --cached --check
 git -C linux diff --cached
 git -C linux commit -s
 ```
+
+For the first source patch on a b4 branch using the `commit` cover strategy,
+use `git commit -s` exactly as shown—not `git commit --amend`. The resulting
+history must contain the empty b4 cover/tracking commit followed by one or more
+source patch commits.
 
 Use a subsystem-oriented subject, an imperative lowercase summary with no
 trailing period, and a body that explains:
@@ -330,12 +470,20 @@ Inspect the stored commit rather than relying on the working diff:
 git -C linux show --check --stat HEAD
 git -C linux show --format=fuller --no-ext-diff HEAD
 just checkpatch-commit HEAD
+git -C linux log --oneline --decorate -3
+(cd linux && b4 prep --show-info)
 ```
+
+`b4 prep --show-info` must report a non-empty patch range containing the new
+source commit. If it fails or reports the same commit as both ends of the
+range, stop: the cover/tracking commit was probably amended and the branch
+must be repaired before sending.
 
 Repeat Steps 5–8 for each additional logical commit.
 
 **Continue only when:** every commit has the intended author, subject, message,
-`Signed-off-by:` trailer, diff, and ordering.
+`Signed-off-by:` trailer, diff, and ordering, and b4 reports the intended
+non-empty series range.
 
 ### 9. Validate the complete b4 series
 
@@ -473,9 +621,9 @@ Additional arguments after a recipe are passed to Make where indicated.
 | --- | --- |
 | `just target TARGET [MAKE_ARGS...]` | Build one Kbuild target, such as an object, image, or test target. |
 | `just target-check TARGET [MAKE_ARGS...]` | Build one target with `W=1`, then run sparse and fail on diagnostics. |
-| `just module PATH [MAKE_ARGS...]` | Build modules in an in-tree directory or absolute external-module directory. |
-| `just module-check PATH [MAKE_ARGS...]` | Build a module directory with `W=1`, then run sparse and fail on diagnostics. |
-| `just module-llvm PATH [MAKE_ARGS...]` | Build a module directory with Clang/LLVM. |
+| `just module PATH [MAKE_ARGS...]` | Build modules in an in-tree directory or absolute external-module directory; requires the active profile's `Module.symvers`. |
+| `just module-check PATH [MAKE_ARGS...]` | Build a module directory with `W=1`, then run sparse and fail on diagnostics; requires the active profile's `Module.symvers`. |
+| `just module-llvm PATH [MAKE_ARGS...]` | Build a module directory with Clang/LLVM; requires the active profile's `Module.symvers`. |
 | `just build [MAKE_ARGS...]` | Incrementally build the complete configured kernel with GCC. |
 | `just build-llvm [MAKE_ARGS...]` | Incrementally build the complete configured kernel with Clang/LLVM. |
 | `JOBS=N just build` | Override the default parallel job count returned by `nproc`. |
@@ -610,7 +758,7 @@ directory is restored automatically.
 
 | Command | Description |
 | --- | --- |
-| `(cd linux && b4 prep --new NAME --fork-point BASE)` | Create a new managed series branch at the verified base. |
+| `(cd linux && b4 prep --new NAME --fork-point BASE)` | Create a new managed series branch at the verified base. With the `commit` cover strategy, preserve the empty tracking commit and create source patches as later commits. |
 | `(cd linux && b4 prep --enroll BASE)` | Enroll the current ordinary branch as a managed series using an explicit base. |
 | `(cd linux && b4 prep --show-info)` | Show tracked series metadata, including the commit range and fork point. |
 | `(cd linux && b4 prep --show-revision)` | Print the current series revision. |
