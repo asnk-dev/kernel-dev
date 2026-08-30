@@ -1,5 +1,7 @@
 { pkgs, ... }:
 {
+  env.LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.openssl ];
+
   packages = with pkgs; [
     gnumake
     bc
