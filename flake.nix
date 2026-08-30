@@ -79,10 +79,8 @@
         let
           pkgs = import nixpkgs { inherit system; };
           esbonio = mkEsbonio pkgs;
-          # Linux 7.x requires sparse's typeof_unqual support, which is not
-          # present in the sparse revision currently packaged by nixpkgs. The
-          # minimal backport is kept in patches/, while rc1 also supplies the
-          # follow-up parser fixes needed for useful C=1/C=2 validation.
+          # Linux 7.x needs the typeof_unqual and follow-up parser fixes from
+          # sparse 0.6.5-rc1 for useful C=1/C=2 validation.
           sparseForKernel = pkgs.sparse.overrideAttrs (_: {
             version = "0.6.5-rc1";
             src = pkgs.fetchgit {
