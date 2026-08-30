@@ -1,10 +1,26 @@
-# Devenv
-.devenv*
-devenv.local.nix
-devenv.local.yaml
-
 # direnv
 .direnv
 
 # pre-commit
 .pre-commit-config.yaml
+
+# Out-of-tree kernel and Nix build outputs
+/.kernel-source/
+/build/
+/stage/
+/result
+/result-*
+
+# Project-local Pi files, except MCP settings
+/.pi/*
+!/.pi/mcp.json
+
+# Local environment files
+/.bash_profile
+/.bashrc
+/.env
+/.gitconfig
+/.profile
+/.ripgreprc
+/.zprofile
+/.zshrc
