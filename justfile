@@ -138,16 +138,25 @@ target-check kernel_target *make_args: config
       make -C "{{ build_source }}" O="{{ build_dir }}" -j"{{ jobs }}" C=2 CHECK=sparse "{{ kernel_target }}" {{ make_args }} 2>&1 | tee "$log"; \
       if grep -Eq '(^|[[:space:]])(warning|error):|specified, but .* is not available or not up to date' "$log"; then echo "sparse reported diagnostics" >&2; exit 1; fi
 
+# Require symbol data from a complete build before linking modules.
+_require-symvers:
+    @test -s "{{ build_dir }}/Module.symvers" || { \
+      echo "Missing {{ build_dir }}/Module.symvers." >&2; \
+      echo "Run 'just build' for this branch profile before a module recipe." >&2; \
+      echo "The modules_prepare target does not generate kernel symbol data." >&2; \
+      exit 1; \
+    }
+
 # Build modules under any in-tree directory or an external module directory.
-module module_path *make_args: prepare
+module module_path *make_args: prepare _require-symvers
     make -C "{{ build_source }}" O="{{ build_dir }}" -j"{{ jobs }}" M="{{ module_path }}" modules {{ make_args }}
 
 # Build modules with Clang/LLVM.
-module-llvm module_path *make_args: prepare
+module-llvm module_path *make_args: prepare _require-symvers
     make -C "{{ build_source }}" O="{{ build_dir }}" -j"{{ jobs }}" LLVM=1 M="{{ module_path }}" modules {{ make_args }}
 
 # Build a module directory with W=1 and fail on sparse diagnostics.
-module-check module_path *make_args: prepare
+module-check module_path *make_args: prepare _require-symvers
     make -C "{{ build_source }}" O="{{ build_dir }}" -j"{{ jobs }}" W=1 M="{{ module_path }}" modules {{ make_args }}
     @log="$(mktemp)"; trap 'rm -f "$log"' EXIT; \
       make -C "{{ build_source }}" O="{{ build_dir }}" -j"{{ jobs }}" C=2 CHECK=sparse M="{{ module_path }}" modules {{ make_args }} 2>&1 | tee "$log"; \
