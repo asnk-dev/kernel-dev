@@ -27,6 +27,7 @@
     vscode-json-languageserver
     yaml-language-server
     taplo
+    uv
   ];
   git-hooks = {
     enable = true;
