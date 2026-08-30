@@ -64,13 +64,18 @@ change. The build system does not impose a base branch.
 Do not reuse one commit for unrelated fixes. Keep logically independent changes
 on separate branches or in a clearly structured patch series.
 
-## Step 2: Enter the Nix development environment
+## Step 2: Enter the Devenv development environment
 
-From the project root:
+Development tools are provided by `devenv.nix`; `flake.nix` is reserved for
+building the kernel package and exposing the NixOS module. This separation
+keeps normal shell entry from copying the large Linux checkout and branch build
+outputs into the Nix store.
+
+From the project root, enter the shell explicitly:
 
 ```console
 cd /mnt/data/Projects/kernel-dev
-nix develop path:.
+devenv shell
 ```
 
 For automatic activation with direnv:
@@ -79,7 +84,7 @@ For automatic activation with direnv:
 direnv allow
 ```
 
-After changing `flake.nix`, reload the environment:
+After changing `devenv.nix` or `devenv.yaml`, reload the environment:
 
 ```console
 direnv reload
@@ -141,6 +146,21 @@ On first use, this chooses a base config in the following order:
 The selected config is copied to `build/<profile>/.config`; the source
 checkout's config is not changed. `olddefconfig` then resolves new or changed
 Kconfig symbols for the active source branch.
+
+To explicitly replace the profile config with the config of the kernel that is
+currently running, use:
+
+```console
+just config-running
+```
+
+This recipe prefers `/proc/config.gz` and falls back to conventional `/boot`
+and module-build config paths. It does not use `linux/.config`. When a profile
+config already exists, it is preserved as
+`build/<profile>/.config.before-running` before replacement. `olddefconfig`
+then adapts the running kernel's config to the source branch being built. This
+is the recommended starting point when the custom kernel should retain the
+same drivers and features as the currently booted NixOS kernel.
 
 Use menuconfig for interactive changes:
 
@@ -477,7 +497,7 @@ follow the host's nixpkgs revision:
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
     kernel-dev = {
-      url = "path:/mnt/data/Projects/kernel-dev";
+      url = "git+file:///mnt/data/Projects/kernel-dev";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -514,7 +534,13 @@ nix flake lock --update-input kernel-dev
 ```
 
 Normal edits and branch switches under `linux/` do not require a host lock-file
-update because the Just recipes pass the current synchronized source directly.
+update. The `just nixos` recipe passes the synchronized source/config and also
+overrides the host's `kernel-dev` input with the current project as a local Git
+flake. Git filtering includes the tracked build definitions but excludes
+`linux/`, `.kernel-source/`, and `build/`, avoiding a multi-gigabyte copy before
+evaluation. This also ensures local tracked `flake.nix` changes are tested even
+when the host lock records an older revision. If the input has a different
+name, set `KERNEL_FLAKE_INPUT=<name>` when invoking the recipe.
 
 ## Step 14: Build a complete NixOS generation
 
@@ -542,6 +568,24 @@ just nixos build /path/to/host-flake my-host
 This is the safest place to catch NixOS-level failures such as incompatible
 out-of-tree modules, initrd problems, or packages that do not support the new
 kernel version.
+
+When the host uses systemd-boot, its kernel config must provide the EFI stub.
+Check the active profile before building:
+
+```console
+just config-state EFI_STUB
+```
+
+On an EFI-capable architecture the expected result is `y`. Enable it when the
+selected base config omitted it:
+
+```console
+just config-enable EFI_STUB
+```
+
+The kernel flake derives NixOS feature metadata such as EFI-stub and x86
+32-bit-emulation support from the selected profile config. This keeps NixOS
+assertions consistent with the kernel actually being built.
 
 ## Step 15: Install and boot the test generation
 
