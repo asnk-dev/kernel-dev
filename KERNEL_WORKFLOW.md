@@ -1,81 +1,155 @@
 # Generic Linux Kernel Development Workflow
 
-This project supports arbitrary kernel changes across multiple Linux branches,
-subsystems, built-in objects, and modules. No recipe writes generated files
-into `linux/`.
+This document describes the complete workflow for developing unrelated kernel
+changes across multiple Linux branches and subsystems. It covers branch setup,
+configuration, focused and full builds, validation, commit-to-patch conversion,
+applying patches, Nix derivation builds, and testing the resulting kernel in a
+NixOS generation.
 
-The current branch name is converted into a build profile. For example:
+The build system never writes generated files into `linux/`. The editable
+checkout remains a normal Git repository, while generated source and build
+artifacts are kept at the project root.
+
+## How the build system is organized
+
+The important paths are:
+
+- `linux/`: editable Linux Git checkout. Only source edits and Git operations
+  belong here.
+- `.kernel-source/`: clean source view synchronized from the currently checked
+  out Linux branch. Kbuild reads source from this directory.
+- `build/<profile>/`: configuration and incremental output for one branch.
+- `stage/<profile>/`: optionally staged kernel, module, and header artifacts.
+- `patches/<profile>/`: patches exported from commits on one branch.
+- `result-kernel-<profile>`: Nix result link for one branch profile.
+
+A profile is derived automatically from the Linux branch name. Slashes are
+converted to double underscores. For example:
 
 ```text
-linux branch: b4/net-driver-fix
-profile:      b4__net-driver-fix
-build:        build/b4__net-driver-fix/
-stage:        stage/b4__net-driver-fix/
-patches:      patches/b4__net-driver-fix/
+Linux branch: b4/net-driver-fix
+Profile:      b4__net-driver-fix
+Build output: build/b4__net-driver-fix/
 ```
 
-Switching branches automatically selects that branch's previous config and
-incremental build output. `.kernel-source/` is a shared clean source view that
-is synchronized to the currently checked-out branch before every build.
+This allows branches for different subsystems to retain separate configs and
+incremental outputs. When you return to a branch, its previous build output is
+reused.
 
-## Enter the environment
+## Step 1: Create or select a Linux development branch
+
+Check the Linux repository before changing branches:
+
+```console
+git -C linux status --short --branch
+```
+
+The working tree should be clean unless the uncommitted changes are the work
+you intend to keep. Select an existing branch:
+
+```console
+git -C linux switch <branch-name>
+```
+
+Or create a new branch from the appropriate subsystem or upstream base:
+
+```console
+git -C linux switch --create <branch-name> <base-revision>
+```
+
+Choose the base expected by the subsystem maintainer. A networking change, for
+example, may need a different base from a filesystem or hardware-monitoring
+change. The build system does not impose a base branch.
+
+Do not reuse one commit for unrelated fixes. Keep logically independent changes
+on separate branches or in a clearly structured patch series.
+
+## Step 2: Enter the Nix development environment
+
+From the project root:
 
 ```console
 cd /mnt/data/Projects/kernel-dev
 nix develop path:.
 ```
 
-Or enable automatic direnv activation:
+For automatic activation with direnv:
 
 ```console
 direnv allow
 ```
 
-After upgrading from the earlier single-output workflow, reload direnv (or
-start a fresh shell) so the obsolete fixed output variables are removed:
+After changing `flake.nix`, reload the environment:
 
 ```console
 direnv reload
-# In a manually managed existing shell, if needed:
+```
+
+If the shell came from the older single-output workflow, remove its obsolete
+fixed-path overrides or start a fresh shell:
+
+```console
 unset KBUILD_OUTPUT KERNEL_CONFIG
 ```
 
-The environment includes GCC, Clang/LLVM, sparse 0.6.5-rc1, Coccinelle,
-codespell, checkpatch dependencies, Kbuild utilities, and language servers.
+The environment provides GCC, Clang/LLVM, sparse 0.6.5-rc1, Coccinelle,
+codespell, checkpatch dependencies, Kbuild host utilities, and language
+servers.
 
-Inspect the current branch profile and available commands:
+## Step 3: Confirm the active branch profile
+
+Before configuring or building, inspect the resolved paths:
 
 ```console
 just info
+```
+
+Confirm that:
+
+1. `branch` is the intended Linux branch.
+2. `profile` is unique for that branch.
+3. `build` and `config` point under that profile.
+4. `patches` points to the expected branch-specific patch directory.
+
+List all available recipes:
+
+```console
 just --list
 ```
 
-After changing branches, `just info` should show a different build directory:
+If two branches intentionally need to share one output profile, override it
+explicitly. Normally, keeping profiles separate is safer:
 
 ```console
-git -C linux switch another-branch
-just info
+KERNEL_BUILD_PROFILE=<profile-name> just info
 ```
 
-Set `KERNEL_BUILD_PROFILE=name` to use an explicit profile instead of the
-branch-derived name.
+## Step 4: Initialize and maintain the branch configuration
 
-## Configure each branch
-
-Initialize the current branch's config from `linux/.config`, `/proc/config.gz`,
-or `defconfig`:
+Initialize the branch profile:
 
 ```console
 just config
 ```
 
-Interactively configure it:
+On first use, this chooses a base config in the following order:
+
+1. `linux/.config`, when available.
+2. `/proc/config.gz`, when available.
+3. The architecture's default configuration.
+
+The selected config is copied to `build/<profile>/.config`; the source
+checkout's config is not changed. `olddefconfig` then resolves new or changed
+Kconfig symbols for the active source branch.
+
+Use menuconfig for interactive changes:
 
 ```console
 just menuconfig
 ```
 
-Manipulate arbitrary Kconfig symbols without editing `linux/.config`:
+For scripted configuration, pass the Kconfig symbol without the `CONFIG_`
+prefix:
 
 ```console
 just config-enable SYMBOL_NAME
@@ -84,176 +158,329 @@ just config-disable SYMBOL_NAME
 just config-state SYMBOL_NAME
 ```
 
-For example, `just config-module FOO_DRIVER` sets
-`CONFIG_FOO_DRIVER=m` in the current profile's `.config`. `olddefconfig` runs
-after each change so dependencies are resolved.
+Choose `y` for code that must be built into the kernel and `m` for code that
+should be loadable and removable as a module. A module is usually easier to
+test repeatedly because it can be reloaded without rebooting, provided the
+running kernel and module have matching versions.
 
-Reset the profile config from the source checkout when needed:
+To discard profile-specific config changes and copy `linux/.config` again:
 
 ```console
 just config-source
 ```
 
-## Build arbitrary kernel code
+Run `just config` after rebasing or switching to a significantly different
+kernel version so `olddefconfig` can reconcile the profile with new Kconfig
+options.
 
-Build the complete kernel incrementally:
+## Step 5: Develop and inspect source changes
+
+Edit files under `linux/` normally. The next Just build automatically
+synchronizes tracked and non-ignored source files into `.kernel-source/`.
+Generated in-tree artifacts and `linux/.git` are not copied.
+
+Inspect the working changes frequently:
 
 ```console
-just build
-just build-llvm
+git -C linux status --short
+git -C linux diff --check
+git -C linux diff --stat
+git -C linux diff
 ```
 
-Build any Kbuild target, including an object that is not enabled in the config:
+For changes spanning several subsystems, keep a list of affected Kbuild targets
+and module directories. That list determines which focused validations to run
+before a complete build.
+
+## Step 6: Run focused builds
+
+A focused target build is the fastest way to catch compilation errors in one
+changed translation unit, including code whose Kconfig option is currently
+disabled:
 
 ```console
 just target drivers/subsystem/example.o
-just target arch/x86/boot/bzImage
-just target vmlinux
 ```
 
-Build one target with `W=1` and sparse validation:
+Run the same target with additional compiler warnings and sparse analysis:
 
 ```console
 just target-check drivers/subsystem/example.o
 ```
 
-This is useful for a changed built-in object or one specific driver file.
+Use `target-check` for individual built-in objects or a small number of changed
+files. It fails when sparse reports warnings/errors or when sparse is too old.
 
-Build all config-enabled modules under an arbitrary in-tree directory:
+For an enabled in-tree module directory:
 
 ```console
 just module drivers/subsystem
-just module fs/example
 ```
 
-Build with Clang/LLVM:
-
-```console
-just module-llvm drivers/subsystem
-```
-
-Build with `W=1` and sparse validation:
+Validate the module directory with `W=1` and sparse:
 
 ```console
 just module-check drivers/subsystem
 ```
 
-External module directories are also accepted:
+Build that module directory with LLVM instead of GCC:
+
+```console
+just module-llvm drivers/subsystem
+```
+
+The same recipes accept an absolute external-module directory:
 
 ```console
 just module /absolute/path/to/external-module
 just module-check /absolute/path/to/external-module
 ```
 
-A complete kernel build generates the profile's `Module.symvers`. For a quick
-external-module build, an existing `linux/Module.symvers` can be copied
-explicitly only after confirming it matches the current branch and config:
+External modules need a compatible `Module.symvers`. A complete kernel build
+creates one in the active profile. If the source checkout already has a
+`Module.symvers` known to match the branch and config, copy it explicitly:
 
 ```console
 just symvers-source
-just module /absolute/path/to/external-module
 ```
 
-Use `JOBS` and normal Make variables as overrides:
+Do not copy a `Module.symvers` left by another branch or config; symbol versions
+may be wrong even when the external module compiles.
 
-```console
-JOBS=16 just build
-just build KCFLAGS=-Werror
-just module drivers/subsystem W=2
-```
+## Step 7: Validate all affected areas
 
-## Validate changes in one or multiple subsystems
-
-Check whitespace and all staged/unstaged changes relative to `HEAD`:
+Validate the working diff itself:
 
 ```console
 just checkpatch
 just validate
 ```
 
-Validate multiple affected module directories in one command:
+When several module directories changed, validate them together:
 
 ```console
-just validate drivers/net/example drivers/hwmon fs/example
+just validate \
+  drivers/subsystem-one \
+  drivers/subsystem-two \
+  fs/example
 ```
 
-Validate multiple individual objects or Kbuild targets:
+For individual objects across unrelated directories:
 
 ```console
 just validate-targets \
-  drivers/net/example/core.o \
-  drivers/hwmon/example.o \
+  drivers/subsystem-one/core.o \
+  drivers/subsystem-two/device.o \
   fs/example/super.o
 ```
 
-For committed changes, check one commit or a range:
+The validation recipes run `git diff --check`, checkpatch, `W=1` compilation,
+and sparse as appropriate. They are focused checks, not substitutes for a full
+kernel build or subsystem-specific tests.
+
+Use additional Kbuild warning levels when a subsystem expects them:
+
+```console
+just module drivers/subsystem W=2
+just build W=1
+```
+
+## Step 8: Build the complete kernel
+
+After focused checks pass, build the complete configured kernel with GCC:
+
+```console
+just build
+```
+
+Or test the LLVM toolchain:
+
+```console
+just build-llvm
+```
+
+Control parallelism with `JOBS`:
+
+```console
+JOBS=16 just build
+```
+
+Additional Make variables can be appended:
+
+```console
+just build KCFLAGS=-Werror
+```
+
+A complete build verifies cross-directory dependencies, final linking, module
+post-processing, BTF generation when configured, and the generated
+`Module.symvers`.
+
+Run subsystem-specific tests after the build when available. Examples include
+KUnit suites, selftests, device-tree schema checks, or hardware-specific runtime
+tests. The correct tests depend on the code being changed.
+
+## Step 9: Prepare and validate commits
+
+Before committing, repeat the relevant focused checks and inspect the diff.
+After creating a commit, validate its stored form rather than only the working
+tree:
 
 ```console
 just checkpatch-commit HEAD
-just checkpatch-commit HEAD~3..HEAD
-```
-
-Check a previously exported patch:
-
-```console
-just checkpatch-file /path/to/0001-change.patch
-```
-
-Also inspect commits directly:
-
-```console
 git -C linux show --check --stat HEAD
 git -C linux log -1 --format=full
 ```
 
-Kernel commits intended for submission should contain the author's
-`Signed-off-by:` trailer.
+For a series:
 
-## Export branch-specific patches
+```console
+just checkpatch-commit <base>..HEAD
+```
 
-Export one commit into `patches/<branch-profile>/`:
+Kernel commits intended for submission should have a concise
+subsystem-oriented subject, a useful explanation, and the author's
+`Signed-off-by:` trailer. Keep unrelated fixes in separate commits.
+
+## Step 10: Convert commits into patches
+
+Use `git format-patch`, not `git diff`, to convert commits into submission-ready
+patch files. `format-patch` preserves the subject, body, author, date, and
+trailers.
+
+Export the latest commit into `patches/<profile>/`:
 
 ```console
 just patch HEAD
 ```
 
-Export the current branch's series relative to a base:
+Export a specific commit:
+
+```console
+just patch <commit-hash>
+```
+
+The recipe prints the generated filename. Use `just info` to confirm the patch
+directory, then validate the output:
+
+```console
+just checkpatch-file patches/<profile>/0001-description.patch
+```
+
+The direct Git equivalent is:
+
+```console
+git -C linux format-patch -1 <commit-hash> -o ../patches
+```
+
+Export every commit from a chosen base through `HEAD`:
+
+```console
+just patch-series <base-revision>
+```
+
+For example:
 
 ```console
 just patch-series origin/master
 ```
 
-The equivalent direct Git commands remain available:
+The direct equivalent is:
 
 ```console
-git -C linux format-patch -1 HEAD -o ../patches
-git -C linux format-patch origin/master..HEAD -o ../patches
+git -C linux format-patch <base-revision>..HEAD -o ../patches
 ```
 
-Validate generated patch files with `just checkpatch-file`.
+Review every generated file before submission. A successful source build does
+not guarantee that the commit message, trailers, or patch-series ordering are
+correct.
 
-## Build the current branch through Nix
+## Step 11: Apply a formatted patch to another branch
+
+Capture the patch's absolute path before switching branches:
+
+```console
+PATCH=$(realpath patches/<source-profile>/0001-description.patch)
+```
+
+Confirm that the target checkout has no unrelated changes, switch branches,
+and apply the patch as a commit:
+
+```console
+git -C linux status --short
+git -C linux switch <target-branch>
+git -C linux am --3way "$PATCH"
+```
+
+`git am` is preferred for a `format-patch` file because it recreates the commit
+and preserves its metadata. `--3way` allows Git to use commit ancestry when a
+normal context application is insufficient.
+
+If conflicts occur, resolve the files and continue:
+
+```console
+git -C linux add <resolved-files>
+git -C linux am --continue
+```
+
+Cancel the application if the target base is wrong:
+
+```console
+git -C linux am --abort
+```
+
+To apply only the diff and leave it uncommitted:
+
+```console
+git -C linux apply --check "$PATCH"
+git -C linux apply "$PATCH"
+```
+
+After applying, the target branch receives its own build profile. Initialize
+and validate it independently:
+
+```console
+just info
+just config
+just checkpatch-commit HEAD
+just build
+```
+
+## Step 12: Build the branch as a Nix kernel derivation
+
+Build the synchronized source and active profile config through Nix:
 
 ```console
 just nix-kernel
 ```
 
-The branch-specific output link is:
+The result is linked as:
 
 ```text
-result-kernel-<branch-profile>
+result-kernel-<profile>
 ```
 
-The recipe passes the synchronized source view and the current branch profile's
-`.config` to an isolated Nix kernel derivation.
+The recipe performs impure evaluation only to make the local source path and
+config visible. The actual kernel compilation still occurs in an isolated Nix
+derivation with the pinned build dependencies from `flake.nix`.
 
-## Use the local kernel in a NixOS host flake
+Use the Just recipe rather than calling the package directly; it supplies the
+required `KERNEL_SRC` and `KERNEL_CONFIG` values.
 
-Add this project as an input and import its module:
+## Step 13: Add this kernel project to a NixOS host flake
+
+Add the development project as a host-flake input and make its nixpkgs input
+follow the host's nixpkgs revision:
 
 ```nix
 {
-  inputs.kernel-dev.url = "path:/mnt/data/Projects/kernel-dev";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+    kernel-dev = {
+      url = "path:/mnt/data/Projects/kernel-dev";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
 
   outputs = { nixpkgs, kernel-dev, ... }: {
     nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
@@ -267,22 +494,58 @@ Add this project as an input and import its module:
 }
 ```
 
-After adding the input initially:
+The imported module sets `boot.kernelPackages` to packages generated from the
+local kernel. Remove or reconcile another explicit `boot.kernelPackages`
+assignment in the host configuration. Do not apply a patch through
+`boot.kernelPatches` when that same change is already present in `linux/`, or
+the patch will be applied twice.
+
+After adding or changing the input definition, update the host lock file:
+
+```console
+cd /path/to/host-flake
+nix flake update kernel-dev
+```
+
+For older Nix versions:
 
 ```console
 nix flake lock --update-input kernel-dev
 ```
 
-Linux source edits and branch changes do not require updating the host lock;
-the recipes pass the current source and config through the impure local build.
+Normal edits and branch switches under `linux/` do not require a host lock-file
+update because the Just recipes pass the current synchronized source directly.
 
-Build the complete NixOS generation:
+## Step 14: Build a complete NixOS generation
+
+Return to the kernel-development project and ensure the intended profile is
+active:
+
+```console
+cd /mnt/data/Projects/kernel-dev
+just info
+just config
+```
+
+Optionally build only the kernel derivation first:
+
+```console
+just nix-kernel
+```
+
+Then evaluate and build the complete host generation without activating it:
 
 ```console
 just nixos build /path/to/host-flake my-host
 ```
 
-Safest kernel test—set it for the next boot without switching the running
+This is the safest place to catch NixOS-level failures such as incompatible
+out-of-tree modules, initrd problems, or packages that do not support the new
+kernel version.
+
+## Step 15: Install and boot the test generation
+
+Install the generation as the next boot target without changing the running
 userspace generation:
 
 ```console
@@ -290,39 +553,91 @@ just nixos boot /path/to/host-flake my-host
 sudo reboot
 ```
 
-Or switch the complete generation and make it the next boot default:
+This is the preferred first test. To switch the complete userspace generation
+and set the same generation as the boot default:
 
 ```console
 just nixos switch /path/to/host-flake my-host
 sudo reboot
 ```
 
-The kernel cannot be replaced live. A reboot is required after both `boot` and
-`switch`; `test` can switch userspace state but cannot change the running
-kernel.
+A running Linux kernel cannot be replaced by `nixos-rebuild`. Both `boot` and
+`switch` require a reboot before the custom kernel runs. The `test` action may
+activate userspace configuration temporarily, but it cannot replace the
+running kernel.
 
-After reboot, verify the kernel and any modules relevant to the branch:
+If Secure Boot is enforced, ensure the host's normal signing workflow signs the
+new generation. Otherwise firmware may refuse to boot it.
+
+## Step 16: Verify the running kernel and runtime behavior
+
+After reboot, confirm the active kernel and booted generation:
 
 ```console
 uname -r
-modinfo module_name
-sudo modprobe module_name
-dmesg | tail -100
+readlink /run/booted-system/kernel
+nixos-rebuild list-generations
 ```
 
-If the test kernel fails, select the previous NixOS generation in the
-bootloader.
+For each changed module, inspect and load it using its actual module name:
 
-## Stage and clean branch outputs
+```console
+modinfo <module-name>
+sudo modprobe <module-name>
+```
 
-Stage conventional kernel, module, header, map, and config artifacts without
-installing into `/boot` or `/lib/modules`:
+When safe for that driver and hardware, reload it during repeated tests:
+
+```console
+sudo modprobe -r <module-name>
+sudo modprobe <module-name>
+```
+
+Inspect runtime diagnostics:
+
+```console
+dmesg | tail -100
+journalctl -k -b
+```
+
+Run the hardware, workload, or regression test that demonstrates the original
+problem and confirms the fix. Record the kernel release, config, test steps,
+and observed result for the eventual commit message or cover letter.
+
+If the kernel does not boot, select the previous NixOS generation from the
+bootloader. Do not remove the known-good generation until testing is complete.
+
+## Step 17: Switch to another kernel branch
+
+Before switching, ensure source changes are committed, exported, stashed, or
+otherwise intentionally preserved:
+
+```console
+git -C linux status --short
+```
+
+Switch and verify the new automatically selected profile:
+
+```console
+git -C linux switch <another-branch>
+just info
+just config
+```
+
+The previous branch's `build/<profile>/`, staged output, patches, and Nix result
+remain separate. `.kernel-source/` is synchronized to the new branch on the
+next recipe invocation.
+
+## Step 18: Stage or clean generated outputs
+
+Create a conventional artifact tree without installing directly into `/boot`
+or `/lib/modules`:
 
 ```console
 just stage
 ```
 
-Artifacts are written under `stage/<branch-profile>/`.
+Artifacts are written under `stage/<profile>/`.
 
 Remove only the current branch profile's build, stage, and Nix result:
 
@@ -342,6 +657,23 @@ Remove generated outputs for every profile:
 just clean-all
 ```
 
-Useful overrides are `KERNEL_SRC`, `KERNEL_BUILD_PROFILE`,
-`KERNEL_BUILD_SOURCE`, `KERNEL_BUILD_ROOT`, `KBUILD_OUTPUT`, `KERNEL_CONFIG`,
-`KERNEL_STAGE`, `KERNEL_PATCH_DIR`, and `JOBS`.
+`clean-all` is intentionally broad. Use `clean` during normal branch work so
+other branches retain their incremental output.
+
+## Environment overrides
+
+The normal workflow needs no overrides. The following variables are available
+for advanced use:
+
+- `KERNEL_SRC`: editable Linux checkout.
+- `KERNEL_BUILD_PROFILE`: explicit profile instead of the branch-derived name.
+- `KERNEL_BUILD_SOURCE`: shared clean source-view path.
+- `KERNEL_BUILD_ROOT`: parent directory for branch build profiles.
+- `KBUILD_OUTPUT`: explicit output directory, bypassing the profile default.
+- `KERNEL_CONFIG`: explicit config path.
+- `KERNEL_STAGE`: explicit staging path.
+- `KERNEL_PATCH_DIR`: explicit patch export path.
+- `JOBS`: parallel Make job count.
+
+Run `just info` after setting overrides to verify that they resolve to the
+intended locations before starting a long build.
