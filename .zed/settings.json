@@ -1,6 +1,16 @@
 {
   "tab_size": 2,
   "format_on_save": "off",
+  "lsp": {
+    "clangd": {
+      "binary": {
+        "arguments": [
+          "--compile-commands-dir=/mnt/data/Projects/kernel-dev/linux",
+          "--background-index"
+        ]
+      }
+    }
+  },
   "languages": {
     "Nix": {
       "format_on_save": "on"
