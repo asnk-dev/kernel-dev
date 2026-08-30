@@ -12,6 +12,13 @@
     }
   },
   "languages": {
+    "C": {
+      "tab_size": 8,
+      "hard_tabs": true,
+      "preferred_line_length": 80,
+      "formatter": "language_server",
+      "format_on_save": "off"
+    },
     "Nix": {
       "format_on_save": "on"
     }
