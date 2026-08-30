@@ -13,6 +13,7 @@ kernel_config := env_var_or_default("KERNEL_CONFIG", build_dir + "/.config")
 stage_dir := env_var_or_default("KERNEL_STAGE", root + "/stage/" + profile)
 patch_dir := env_var_or_default("KERNEL_PATCH_DIR", root + "/patches/" + profile)
 result_link := root + "/result-kernel-" + profile
+flake_input := env_var_or_default("KERNEL_FLAKE_INPUT", "kernel-dev")
 jobs := env_var_or_default("JOBS", `nproc`)
 
 # List available kernel workflows.
@@ -26,9 +27,9 @@ info:
       "{{ profile }}" "{{ kernel_source }}" "{{ build_source }}" "{{ build_dir }}" \
       "{{ kernel_config }}" "{{ stage_dir }}" "{{ patch_dir }}"
 
-# Enter the reproducible kernel development environment.
+# Enter the Devenv-provided kernel development environment.
 shell:
-    nix develop "path:{{ root }}"
+    devenv shell
 
 # Sync tracked/non-ignored files from the current branch into a clean source view.
 source-view:
@@ -72,6 +73,24 @@ symvers-source:
     @test -f "{{ kernel_source }}/Module.symvers" || { echo "{{ kernel_source }}/Module.symvers does not exist" >&2; exit 1; }
     mkdir -p "{{ build_dir }}"
     install -m 0644 "{{ kernel_source }}/Module.symvers" "{{ build_dir }}/Module.symvers"
+
+# Replace this profile's config with the running system kernel config.
+config-running: source-view
+    @mkdir -p "{{ build_dir }}" "$(dirname "{{ kernel_config }}")"; \
+      if [[ -f "{{ kernel_config }}" ]]; then cp -a "{{ kernel_config }}" "{{ kernel_config }}.before-running"; fi; \
+      release="$(uname -r)"; \
+      if [[ -r /proc/config.gz ]]; then \
+        gzip -cd /proc/config.gz > "{{ kernel_config }}"; \
+      elif [[ -r "/boot/config-$release" ]]; then \
+        install -m 0644 "/boot/config-$release" "{{ kernel_config }}"; \
+      elif [[ -r "/lib/modules/$release/build/.config" ]]; then \
+        install -m 0644 "/lib/modules/$release/build/.config" "{{ kernel_config }}"; \
+      elif [[ -r "/run/current-system/kernel-modules/lib/modules/$release/build/.config" ]]; then \
+        install -m 0644 "/run/current-system/kernel-modules/lib/modules/$release/build/.config" "{{ kernel_config }}"; \
+      else \
+        echo "Could not find the running kernel config for $release" >&2; exit 1; \
+      fi
+    make -C "{{ build_source }}" O="{{ build_dir }}" olddefconfig
 
 # Configure this branch profile interactively.
 menuconfig: config
@@ -190,12 +209,12 @@ stage: build
 
 # Build this branch profile as a Nix kernel derivation.
 nix-kernel: config
-    KERNEL_SRC="{{ build_source }}" KERNEL_CONFIG="{{ kernel_config }}" nix build --impure "path:{{ root }}#kernel" --out-link "{{ result_link }}"
+    KERNEL_SRC="{{ build_source }}" KERNEL_CONFIG="{{ kernel_config }}" nix build --impure "git+file://{{ root }}#kernel" --out-link "{{ result_link }}"
 
 # Run nixos-rebuild with this branch profile (build, test, boot, or switch).
 nixos action host_flake host: config
     @case "{{ action }}" in build|test|boot|switch) ;; *) echo "action must be build, test, boot, or switch" >&2; exit 2;; esac
-    KERNEL_SRC="{{ build_source }}" KERNEL_CONFIG="{{ kernel_config }}" sudo --preserve-env=KERNEL_SRC,KERNEL_CONFIG nixos-rebuild "{{ action }}" --impure --flake "{{ host_flake }}#{{ host }}"
+    KERNEL_SRC="{{ build_source }}" KERNEL_CONFIG="{{ kernel_config }}" sudo --preserve-env=KERNEL_SRC,KERNEL_CONFIG nixos-rebuild "{{ action }}" --impure --override-input "{{ flake_input }}" "git+file://{{ root }}" --flake "{{ host_flake }}#{{ host }}"
 
 # Remove only the current branch profile's build/staging/Nix outputs.
 clean:
