@@ -3,18 +3,18 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 export TMPDIR := "/tmp"
 
 root := justfile_directory()
-kernel_source := env_var_or_default("KERNEL_SRC", root + "/linux")
-profile := env_var_or_default("KERNEL_BUILD_PROFILE", `source="${KERNEL_SRC:-linux}"; branch=$(git -C "$source" symbolic-ref --short -q HEAD || true); if [ -z "$branch" ]; then branch="detached-$(git -C "$source" rev-parse --short HEAD)"; fi; printf '%s' "$branch" | sed 's,/,__,g; s,[^A-Za-z0-9._-],-,g'`)
-build_source := env_var_or_default("KERNEL_BUILD_SOURCE", root + "/.kernel-source")
+kernel_source := env("KERNEL_SRC", root + "/linux")
+profile := env("KERNEL_BUILD_PROFILE", `source="${KERNEL_SRC:-linux}"; branch=$(git -C "$source" symbolic-ref --short -q HEAD || true); if [ -z "$branch" ]; then branch="detached-$(git -C "$source" rev-parse --short HEAD)"; fi; printf '%s' "$branch" | sed 's,/,__,g; s,[^A-Za-z0-9._-],-,g'`)
+build_source := env("KERNEL_BUILD_SOURCE", root + "/.kernel-source")
 source_manifest := root + "/.kernel-source-manifest"
-build_root := env_var_or_default("KERNEL_BUILD_ROOT", root + "/build")
-build_dir := env_var_or_default("KBUILD_OUTPUT", build_root + "/" + profile)
-kernel_config := env_var_or_default("KERNEL_CONFIG", build_dir + "/.config")
-stage_dir := env_var_or_default("KERNEL_STAGE", root + "/stage/" + profile)
-patch_dir := env_var_or_default("KERNEL_PATCH_DIR", root + "/patches/" + profile)
+build_root := env("KERNEL_BUILD_ROOT", root + "/build")
+build_dir := env("KBUILD_OUTPUT", build_root + "/" + profile)
+kernel_config := env("KERNEL_CONFIG", build_dir + "/.config")
+stage_dir := env("KERNEL_STAGE", root + "/stage/" + profile)
+patch_dir := env("KERNEL_PATCH_DIR", root + "/patches/" + profile)
 result_link := root + "/result-kernel-" + profile
-flake_input := env_var_or_default("KERNEL_FLAKE_INPUT", "kernel-dev")
-jobs := env_var_or_default("JOBS", `nproc`)
+flake_input := env("KERNEL_FLAKE_INPUT", "kernel-dev")
+jobs := env("JOBS", `nproc`)
 
 # List available kernel workflows.
 default:
@@ -211,10 +211,10 @@ stage: build
 nix-kernel: config
     KERNEL_SRC="{{ build_source }}" KERNEL_CONFIG="{{ kernel_config }}" nix build --impure "git+file://{{ root }}#kernel" --out-link "{{ result_link }}"
 
-# Run nixos-rebuild with this branch profile (build, test, boot, or switch).
+# Run nh with this branch profile (build, test, boot, or switch).
 nixos action host_flake host: config
     @case "{{ action }}" in build|test|boot|switch) ;; *) echo "action must be build, test, boot, or switch" >&2; exit 2;; esac
-    KERNEL_SRC="{{ build_source }}" KERNEL_CONFIG="{{ kernel_config }}" sudo --preserve-env=KERNEL_SRC,KERNEL_CONFIG nixos-rebuild "{{ action }}" --impure --override-input "{{ flake_input }}" "git+file://{{ root }}" --flake "{{ host_flake }}#{{ host }}"
+    KERNEL_SRC="{{ build_source }}" KERNEL_CONFIG="{{ kernel_config }}" nh os "{{ action }}" --impure --override-input "{{ flake_input }}" "git+file://{{ root }}" "{{ host_flake }}#{{ host }}"
 
 # Remove only the current branch profile's build/staging/Nix outputs.
 clean:
