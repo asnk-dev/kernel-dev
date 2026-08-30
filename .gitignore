@@ -6,6 +6,7 @@
 
 # Out-of-tree kernel and Nix build outputs
 /.kernel-source/
+/.kernel-source-manifest
 /build/
 /stage/
 /result

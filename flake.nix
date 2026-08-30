@@ -153,8 +153,6 @@
 
             shellHook = ''
               export KERNEL_SRC="''${KERNEL_SRC:-$PWD/linux}"
-              export KBUILD_OUTPUT="''${KBUILD_OUTPUT:-$PWD/build}"
-              export KERNEL_CONFIG="''${KERNEL_CONFIG:-$KBUILD_OUTPUT/.config}"
               echo "Kernel development shell (GCC default; use LLVM=1 for Clang)"
               echo "Run: just --list"
             '';

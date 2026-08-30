@@ -4,35 +4,49 @@ export TMPDIR := "/tmp"
 
 root := justfile_directory()
 kernel_source := env_var_or_default("KERNEL_SRC", root + "/linux")
+profile := env_var_or_default("KERNEL_BUILD_PROFILE", `source="${KERNEL_SRC:-linux}"; branch=$(git -C "$source" symbolic-ref --short -q HEAD || true); if [ -z "$branch" ]; then branch="detached-$(git -C "$source" rev-parse --short HEAD)"; fi; printf '%s' "$branch" | sed 's,/,__,g; s,[^A-Za-z0-9._-],-,g'`)
 build_source := env_var_or_default("KERNEL_BUILD_SOURCE", root + "/.kernel-source")
-build_dir := env_var_or_default("KBUILD_OUTPUT", root + "/build")
+source_manifest := root + "/.kernel-source-manifest"
+build_root := env_var_or_default("KERNEL_BUILD_ROOT", root + "/build")
+build_dir := env_var_or_default("KBUILD_OUTPUT", build_root + "/" + profile)
 kernel_config := env_var_or_default("KERNEL_CONFIG", build_dir + "/.config")
+stage_dir := env_var_or_default("KERNEL_STAGE", root + "/stage/" + profile)
+patch_dir := env_var_or_default("KERNEL_PATCH_DIR", root + "/patches/" + profile)
+result_link := root + "/result-kernel-" + profile
 jobs := env_var_or_default("JOBS", `nproc`)
 
 # List available kernel workflows.
 default:
     @just --list
 
+# Show the current source branch and its isolated output paths.
+info:
+    @printf 'branch:       %s\nprofile:      %s\nsource:       %s\nsource view:  %s\nbuild:        %s\nconfig:       %s\nstage:        %s\npatches:      %s\n' \
+      "$(git -C "{{ kernel_source }}" symbolic-ref --short -q HEAD || git -C "{{ kernel_source }}" rev-parse --short HEAD)" \
+      "{{ profile }}" "{{ kernel_source }}" "{{ build_source }}" "{{ build_dir }}" \
+      "{{ kernel_config }}" "{{ stage_dir }}" "{{ patch_dir }}"
+
 # Enter the reproducible kernel development environment.
 shell:
     nix develop "path:{{ root }}"
 
-# Sync tracked/non-ignored source files into a clean build view.
+# Sync tracked/non-ignored files from the current branch into a clean source view.
 source-view:
     @test -f "{{ kernel_source }}/Makefile" || { echo "Missing kernel source: {{ kernel_source }}" >&2; exit 1; }
-    @mkdir -p "{{ build_source }}" "{{ build_dir }}"; \
+    @mkdir -p "{{ build_root }}"; \
       manifest="$(mktemp)"; trap 'rm -f "$manifest"' EXIT; \
       while IFS= read -r -d '' path; do \
         if [[ -e "{{ kernel_source }}/$path" || -L "{{ kernel_source }}/$path" ]]; then printf '%s\0' "$path"; fi; \
       done < <(git -C "{{ kernel_source }}" ls-files -z --cached --others --exclude-standard) > "$manifest"; \
-      old="{{ build_dir }}/.kernel-source-files"; \
-      if [[ -f "$old" ]]; then \
-        comm -z -23 "$old" "$manifest" | while IFS= read -r -d '' path; do rm -f -- "{{ build_source }}/$path"; done; \
+      if [[ ! -f "{{ source_manifest }}" ]]; then rm -rf "{{ build_source }}"; fi; \
+      mkdir -p "{{ build_source }}"; \
+      if [[ -f "{{ source_manifest }}" ]]; then \
+        comm -z -23 "{{ source_manifest }}" "$manifest" | while IFS= read -r -d '' path; do rm -f -- "{{ build_source }}/$path"; done; \
       fi; \
       rsync -a --from0 --files-from="$manifest" "{{ kernel_source }}/" "{{ build_source }}/"; \
-      cp "$manifest" "$old"
+      cp "$manifest" "{{ source_manifest }}"
 
-# Initialize/update the out-of-tree configuration without touching linux/.
+# Initialize/update this branch profile's out-of-tree configuration.
 config: source-view
     mkdir -p "{{ build_dir }}" "$(dirname "{{ kernel_config }}")"
     if [[ ! -f "{{ kernel_config }}" ]]; then \
@@ -44,46 +58,68 @@ config: source-view
         make -C "{{ build_source }}" O="{{ build_dir }}" defconfig; \
       fi; \
     fi
-    if [[ ! -f "{{ build_dir }}/Module.symvers" && -f "{{ kernel_source }}/Module.symvers" ]]; then \
-      install -m 0644 "{{ kernel_source }}/Module.symvers" "{{ build_dir }}/Module.symvers"; \
-    fi
     make -C "{{ build_source }}" O="{{ build_dir }}" olddefconfig
 
-# Replace the out-of-tree config with linux/.config, then update it.
+# Replace this profile's config with linux/.config.
 config-source: source-view
     @test -f "{{ kernel_source }}/.config" || { echo "{{ kernel_source }}/.config does not exist" >&2; exit 1; }
     mkdir -p "{{ build_dir }}" "$(dirname "{{ kernel_config }}")"
     install -m 0644 "{{ kernel_source }}/.config" "{{ kernel_config }}"
     make -C "{{ build_source }}" O="{{ build_dir }}" olddefconfig
 
-# Configure the kernel interactively; only build/.config is changed.
+# Copy an existing in-tree Module.symvers after confirming it matches this branch/config.
+symvers-source:
+    @test -f "{{ kernel_source }}/Module.symvers" || { echo "{{ kernel_source }}/Module.symvers does not exist" >&2; exit 1; }
+    mkdir -p "{{ build_dir }}"
+    install -m 0644 "{{ kernel_source }}/Module.symvers" "{{ build_dir }}/Module.symvers"
+
+# Configure this branch profile interactively.
 menuconfig: config
     make -C "{{ build_source }}" O="{{ build_dir }}" menuconfig
 
-# Prepare generated headers for module builds.
+# Enable a Kconfig symbol in this branch profile.
+config-enable symbol: config
+    "{{ build_source }}/scripts/config" --file "{{ kernel_config }}" --enable "{{ symbol }}"
+    make -C "{{ build_source }}" O="{{ build_dir }}" olddefconfig
+
+# Set a Kconfig symbol to module in this branch profile.
+config-module symbol: config
+    "{{ build_source }}/scripts/config" --file "{{ kernel_config }}" --module "{{ symbol }}"
+    make -C "{{ build_source }}" O="{{ build_dir }}" olddefconfig
+
+# Disable a Kconfig symbol in this branch profile.
+config-disable symbol: config
+    "{{ build_source }}/scripts/config" --file "{{ kernel_config }}" --disable "{{ symbol }}"
+    make -C "{{ build_source }}" O="{{ build_dir }}" olddefconfig
+
+# Print a Kconfig symbol's state (y, m, n, or undef).
+config-state symbol: config
+    @"{{ build_source }}/scripts/config" --file "{{ kernel_config }}" --state "{{ symbol }}"
+
+# Prepare generated headers for in-tree or external module builds.
 prepare: config
     make -C "{{ build_source }}" O="{{ build_dir }}" -j"{{ jobs }}" modules_prepare
 
-# Incrementally build the kernel with GCC. Extra arguments are passed to make.
+# Incrementally build the complete kernel with GCC.
 build *make_args: config
     make -C "{{ build_source }}" O="{{ build_dir }}" -j"{{ jobs }}" all {{ make_args }}
 
-# Incrementally build the kernel with Clang/LLVM.
+# Incrementally build the complete kernel with Clang/LLVM.
 build-llvm *make_args: config
     make -C "{{ build_source }}" O="{{ build_dir }}" -j"{{ jobs }}" LLVM=1 all {{ make_args }}
 
-# Build a specific Kbuild target (for example: drivers/hwmon/asus-ec-sensors.o).
+# Build any Kbuild target, such as a specific object, image, or test target.
 target kernel_target *make_args: config
     make -C "{{ build_source }}" O="{{ build_dir }}" -j"{{ jobs }}" "{{ kernel_target }}" {{ make_args }}
 
-# Build one target with W=1, then run sparse over it.
+# Build one target with W=1 and fail on sparse diagnostics.
 target-check kernel_target *make_args: config
     make -C "{{ build_source }}" O="{{ build_dir }}" -j"{{ jobs }}" W=1 "{{ kernel_target }}" {{ make_args }}
     @log="$(mktemp)"; trap 'rm -f "$log"' EXIT; \
       make -C "{{ build_source }}" O="{{ build_dir }}" -j"{{ jobs }}" C=2 CHECK=sparse "{{ kernel_target }}" {{ make_args }} 2>&1 | tee "$log"; \
       if grep -Eq '(^|[[:space:]])(warning|error):|specified, but .* is not available or not up to date' "$log"; then echo "sparse reported diagnostics" >&2; exit 1; fi
 
-# Build modules under an in-tree directory or an external module directory.
+# Build modules under any in-tree directory or an external module directory.
 module module_path *make_args: prepare
     make -C "{{ build_source }}" O="{{ build_dir }}" -j"{{ jobs }}" M="{{ module_path }}" modules {{ make_args }}
 
@@ -91,66 +127,84 @@ module module_path *make_args: prepare
 module-llvm module_path *make_args: prepare
     make -C "{{ build_source }}" O="{{ build_dir }}" -j"{{ jobs }}" LLVM=1 M="{{ module_path }}" modules {{ make_args }}
 
-# Rebuild modules with W=1 warnings and run sparse over every C file.
+# Build a module directory with W=1 and fail on sparse diagnostics.
 module-check module_path *make_args: prepare
     make -C "{{ build_source }}" O="{{ build_dir }}" -j"{{ jobs }}" W=1 M="{{ module_path }}" modules {{ make_args }}
     @log="$(mktemp)"; trap 'rm -f "$log"' EXIT; \
       make -C "{{ build_source }}" O="{{ build_dir }}" -j"{{ jobs }}" C=2 CHECK=sparse M="{{ module_path }}" modules {{ make_args }} 2>&1 | tee "$log"; \
       if grep -Eq '(^|[[:space:]])(warning|error):|specified, but .* is not available or not up to date' "$log"; then echo "sparse reported diagnostics" >&2; exit 1; fi
 
-# Check all staged and unstaged changes relative to HEAD with checkpatch.
+# Check all staged and unstaged changes relative to HEAD.
 checkpatch:
     @tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT; \
       git -C "{{ kernel_source }}" diff --binary --no-ext-diff HEAD > "$tmp"; \
       if [[ ! -s "$tmp" ]]; then echo "No kernel changes relative to HEAD."; exit 0; fi; \
       args=(--strict); \
-      if [[ -n "${CHECKPATCH_CODESPELL:-}" && -f "${CHECKPATCH_CODESPELL}" ]]; then \
-        args+=(--codespell --codespellfile "${CHECKPATCH_CODESPELL}"); \
-      fi; \
+      if [[ -n "${CHECKPATCH_CODESPELL:-}" && -f "${CHECKPATCH_CODESPELL}" ]]; then args+=(--codespell --codespellfile "${CHECKPATCH_CODESPELL}"); fi; \
       cd "{{ kernel_source }}"; scripts/checkpatch.pl "${args[@]}" - < "$tmp"
 
-# Check one commit or revision range with checkpatch.
+# Check one commit or revision range.
 checkpatch-commit revision="HEAD":
     @args=(--strict); \
-      if [[ -n "${CHECKPATCH_CODESPELL:-}" && -f "${CHECKPATCH_CODESPELL}" ]]; then \
-        args+=(--codespell --codespellfile "${CHECKPATCH_CODESPELL}"); \
-      fi; \
+      if [[ -n "${CHECKPATCH_CODESPELL:-}" && -f "${CHECKPATCH_CODESPELL}" ]]; then args+=(--codespell --codespellfile "${CHECKPATCH_CODESPELL}"); fi; \
       cd "{{ kernel_source }}"; scripts/checkpatch.pl "${args[@]}" --git "{{ revision }}"
 
-# Check a patch file with checkpatch.
+# Check an exported patch file.
 checkpatch-file patch:
     @patch="$(realpath "{{ patch }}")"; args=(--strict); \
-      if [[ -n "${CHECKPATCH_CODESPELL:-}" && -f "${CHECKPATCH_CODESPELL}" ]]; then \
-        args+=(--codespell --codespellfile "${CHECKPATCH_CODESPELL}"); \
-      fi; \
+      if [[ -n "${CHECKPATCH_CODESPELL:-}" && -f "${CHECKPATCH_CODESPELL}" ]]; then args+=(--codespell --codespellfile "${CHECKPATCH_CODESPELL}"); fi; \
       cd "{{ kernel_source }}"; scripts/checkpatch.pl "${args[@]}" "$patch"
 
-# Run whitespace/checkpatch validation, optionally followed by module checks.
-validate module_path="":
+# Validate the working diff, then check zero or more affected module directories.
+validate *module_paths:
     git -C "{{ kernel_source }}" diff --check HEAD
     just --justfile "{{ root }}/justfile" checkpatch
-    if [[ -n "{{ module_path }}" ]]; then just --justfile "{{ root }}/justfile" module-check "{{ module_path }}"; fi
+    @modules=({{ module_paths }}); for module_path in "${modules[@]}"; do just --justfile "{{ root }}/justfile" module-check "$module_path"; done
 
-# Stage kernel, modules, headers, and config under stage/ (never installs to /boot).
+# Validate the working diff, then check zero or more individual Kbuild targets.
+validate-targets *kernel_targets:
+    git -C "{{ kernel_source }}" diff --check HEAD
+    just --justfile "{{ root }}/justfile" checkpatch
+    @targets=({{ kernel_targets }}); for kernel_target in "${targets[@]}"; do just --justfile "{{ root }}/justfile" target-check "$kernel_target"; done
+
+# Export one commit as a patch under patches/<branch-profile>/.
+patch commit="HEAD":
+    mkdir -p "{{ patch_dir }}"
+    git -C "{{ kernel_source }}" format-patch -1 "{{ commit }}" -o "{{ patch_dir }}"
+
+# Export the commits in BASE..HEAD under patches/<branch-profile>/.
+patch-series base="origin/master":
+    mkdir -p "{{ patch_dir }}"
+    git -C "{{ kernel_source }}" format-patch "{{ base }}..HEAD" -o "{{ patch_dir }}"
+
+# Stage this profile's kernel, modules, headers, and config without installing.
 stage: build
-    rm -rf "{{ root }}/stage"
-    mkdir -p "{{ root }}/stage/boot"
-    make -C "{{ build_source }}" O="{{ build_dir }}" INSTALL_MOD_PATH="{{ root }}/stage" modules_install
-    make -C "{{ build_source }}" O="{{ build_dir }}" INSTALL_HDR_PATH="{{ root }}/stage/usr" headers_install
-    install -m 0644 "{{ build_dir }}/.config" "{{ root }}/stage/boot/kernel-config"
-    install -m 0644 "{{ build_dir }}/System.map" "{{ root }}/stage/boot/System.map"
-    if [[ -f "{{ build_dir }}/arch/x86/boot/bzImage" ]]; then install -m 0644 "{{ build_dir }}/arch/x86/boot/bzImage" "{{ root }}/stage/boot/bzImage"; fi
-    if [[ -f "{{ build_dir }}/arch/arm64/boot/Image" ]]; then install -m 0644 "{{ build_dir }}/arch/arm64/boot/Image" "{{ root }}/stage/boot/Image"; fi
+    rm -rf "{{ stage_dir }}"
+    mkdir -p "{{ stage_dir }}/boot"
+    make -C "{{ build_source }}" O="{{ build_dir }}" INSTALL_MOD_PATH="{{ stage_dir }}" modules_install
+    make -C "{{ build_source }}" O="{{ build_dir }}" INSTALL_HDR_PATH="{{ stage_dir }}/usr" headers_install
+    install -m 0644 "{{ kernel_config }}" "{{ stage_dir }}/boot/kernel-config"
+    install -m 0644 "{{ build_dir }}/System.map" "{{ stage_dir }}/boot/System.map"
+    if [[ -f "{{ build_dir }}/arch/x86/boot/bzImage" ]]; then install -m 0644 "{{ build_dir }}/arch/x86/boot/bzImage" "{{ stage_dir }}/boot/bzImage"; fi
+    if [[ -f "{{ build_dir }}/arch/arm64/boot/Image" ]]; then install -m 0644 "{{ build_dir }}/arch/arm64/boot/Image" "{{ stage_dir }}/boot/Image"; fi
 
-# Build the edited source as a Nix kernel derivation (result-kernel symlink).
+# Build this branch profile as a Nix kernel derivation.
 nix-kernel: config
-    KERNEL_SRC="{{ build_source }}" KERNEL_CONFIG="{{ kernel_config }}" nix build --impure "path:{{ root }}#kernel" --out-link "{{ root }}/result-kernel"
+    KERNEL_SRC="{{ build_source }}" KERNEL_CONFIG="{{ kernel_config }}" nix build --impure "path:{{ root }}#kernel" --out-link "{{ result_link }}"
 
-# Run nixos-rebuild with the local-kernel NixOS module (build, test, boot, or switch).
+# Run nixos-rebuild with this branch profile (build, test, boot, or switch).
 nixos action host_flake host: config
     @case "{{ action }}" in build|test|boot|switch) ;; *) echo "action must be build, test, boot, or switch" >&2; exit 2;; esac
     KERNEL_SRC="{{ build_source }}" KERNEL_CONFIG="{{ kernel_config }}" sudo --preserve-env=KERNEL_SRC,KERNEL_CONFIG nixos-rebuild "{{ action }}" --impure --flake "{{ host_flake }}#{{ host }}"
 
-# Remove only out-of-tree build/staging outputs.
+# Remove only the current branch profile's build/staging/Nix outputs.
 clean:
-    rm -rf "{{ build_source }}" "{{ build_dir }}" "{{ root }}/stage" "{{ root }}/result-kernel"
+    rm -rf "{{ build_dir }}" "{{ stage_dir }}" "{{ result_link }}"
+
+# Remove the shared clean source view; it will be recreated on the next build.
+clean-source-view:
+    rm -rf "{{ build_source }}" "{{ source_manifest }}"
+
+# Remove every branch profile's generated build, staging, and source-view output.
+clean-all:
+    rm -rf "{{ build_root }}" "{{ root }}/stage" "{{ build_source }}" "{{ source_manifest }}" "{{ root }}/result-kernel" "{{ root }}"/result-kernel-*
