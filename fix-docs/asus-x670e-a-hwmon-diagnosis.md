@@ -72,6 +72,34 @@ AUXTIN5:     -61°C
 
 This confirms that the missing fan and voltage functionality was a module-loading/configuration problem, not a missing kernel board entry. Labels and voltage scaling may still require an lm-sensors board configuration. `asus_ec_sensors` remained unloaded, as expected without the proposed DMI patch.
 
+### Patched-kernel EC test
+
+The system was subsequently booted with commit `6bb0344cd5b8` applied. Both `nct6775` and `asus_ec_sensors` loaded successfully. The EC driver reported:
+
+```text
+asus-ec-sensors asus-ec-sensors: board has 4 EC sensors that span 4 registers
+```
+
+An `asusec` hwmon device appeared with the intended channels:
+
+```text
+CPU:          57-61°C
+CPU Package:  68-71°C
+Motherboard:  43°C
+VRM:          49-50°C
+```
+
+The readings correlated with independent sources during repeated polling:
+
+- EC CPU matched the NCT6799 `PECI/TSI Agent 0 Calibration` channel exactly.
+- EC CPU Package tracked `k10temp` `Tctl` and NCT6799 `TSI0_TEMP` within normal sampling differences.
+- EC Motherboard matched NCT6799 `SYSTIN` exactly.
+- EC VRM remained stable and plausible at 49-50°C.
+
+Twenty additional one-second polling cycles completed without read failures. The kernel log contained no mutex failures, EC bank-switch failures, concurrent-access warnings, or update errors while both hwmon drivers were active. Successful probe also confirms that BIOS 2704 exposes the configured ACPI mutex path.
+
+Remaining runtime validation consists of comparison with BIOS/Q-Fan, sustained high-load polling, and suspend/resume testing.
+
 ## 1. Fans and voltages: existing `nct6775` support
 
 `drivers/hwmon/nct6775-platform.c` already contains the exact board name in `asus_msi_boards`:
