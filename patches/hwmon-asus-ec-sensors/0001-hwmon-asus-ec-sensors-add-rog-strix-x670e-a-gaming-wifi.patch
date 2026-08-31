@@ -1,11 +1,11 @@
-From a224919522dc105384c484212d2d7ca88e2c1ff0 Mon Sep 17 00:00:00 2001
+From 0a6f679266a140590bdea586c9cb5a52d9dccfc5 Mon Sep 17 00:00:00 2001
 From: Asai Neko <sugar@sne.moe>
-Date: Sun, 30 Aug 2026 21:00:35 +0800
-Subject: [PATCH] hwmon: (asus-ec-sensors) add ROG STRIX X670E-A GAMING WIFI
+Date: Tue, 01 Sep 2026 00:18:08 +0800
+Subject: [PATCH v2] hwmon: (asus-ec-sensors) add ROG STRIX X670E-A GAMING WIFI
 MIME-Version: 1.0
 Content-Type: text/plain; charset="utf-8"
 Content-Transfer-Encoding: 7bit
-Message-Id: <20260830-asus-x670e-a-hwmon-fix-v1-1-df10c3c09c1a@sne.moe>
+Message-Id: <20260901-asus-x670e-a-hwmon-fix-v2-1-28b1a055a57c@sne.moe>
 X-Change-ID: 20260830-asus-x670e-a-hwmon-fix-a6546e0e1472
 
 The ROG STRIX X670E-A GAMING WIFI is missing from the driver's DMI
@@ -13,10 +13,10 @@ table. Consequently, the board lookup fails with -ENODEV,
 asus_ec_sensors does not load, and no asusec hwmon device or EC
 temperature readings are available.
 
-Add a board definition using the AMD 600-series register layout and the
-ACPI mutex used by the board firmware. Expose CPU, CPU package,
-motherboard, and VRM temperatures, and add the board to the supported
-hardware documentation.
+The board uses the same EC sensors, access mutex, and AMD 600-series
+register layout as the ROG STRIX X670E-E GAMING WIFI. Add its DMI entry
+using the existing X670E-E board information and document the board as
+supported.
 
 Before the change, there was no asusec device under /sys/class/hwmon and
 there were no EC readings. After the change, the driver registered four
@@ -38,9 +38,22 @@ message.
 Background:
 https://github.com/lm-sensors/lm-sensors/issues/474
 ---
+Changes in v2:
+- Reuse the existing X670E-E board information instead of duplicating it.
+- Link to v1: https://patch.msgid.link/20260830-asus-x670e-a-hwmon-fix-v1-1-cf0a680ccbe2@sne.moe
+
+To: Guenter Roeck <linux@roeck-us.net>
+To: Jonathan Corbet <corbet@lwn.net>
+To: Shuah Khan <skhan@linuxfoundation.org>
+To: Randy Dunlap <rdunlap@infradead.org>
+To: Eugene Shalygin <eugene.shalygin@gmail.com>
+Cc: linux-hwmon@vger.kernel.org
+Cc: linux-doc@vger.kernel.org
+Cc: linux-kernel@vger.kernel.org
+---
  Documentation/hwmon/asus_ec_sensors.rst | 1 +
- drivers/hwmon/asus-ec-sensors.c         | 9 +++++++++
- 2 files changed, 10 insertions(+)
+ drivers/hwmon/asus-ec-sensors.c         | 2 ++
+ 2 files changed, 3 insertions(+)
 
 diff --git a/Documentation/hwmon/asus_ec_sensors.rst b/Documentation/hwmon/asus_ec_sensors.rst
 index 2c68a343a2ed..ebed9f8d2adb 100644
@@ -55,35 +68,21 @@ index 2c68a343a2ed..ebed9f8d2adb 100644
   * ROG STRIX X670E-I GAMING WIFI
   * ROG STRIX X870-F GAMING WIFI
 diff --git a/drivers/hwmon/asus-ec-sensors.c b/drivers/hwmon/asus-ec-sensors.c
-index e43645e884fd..850c8e297397 100644
+index e43645e884fd..7293c48c72b1 100644
 --- a/drivers/hwmon/asus-ec-sensors.c
 +++ b/drivers/hwmon/asus-ec-sensors.c
-@@ -752,6 +752,13 @@ static const struct ec_board_info board_info_strix_x570_i_gaming = {
- 	.family = family_amd_500_series,
- };
- 
-+static const struct ec_board_info board_info_strix_x670e_a_gaming_wifi = {
-+	.sensors = SENSOR_TEMP_CPU | SENSOR_TEMP_CPU_PACKAGE |
-+		SENSOR_TEMP_MB | SENSOR_TEMP_VRM,
-+	.mutex_path = ASUS_HW_ACCESS_MUTEX_SB_PCI0_SBRG_SIO1_MUT0,
-+	.family = family_amd_600_series,
-+};
-+
- static const struct ec_board_info board_info_strix_x670e_e_gaming_wifi = {
- 	.sensors = SENSOR_TEMP_CPU | SENSOR_TEMP_CPU_PACKAGE |
- 		SENSOR_TEMP_MB  | SENSOR_TEMP_VRM,
-@@ -962,6 +969,8 @@ static const struct dmi_system_id dmi_table[] = {
+@@ -962,6 +962,8 @@ static const struct dmi_system_id dmi_table[] = {
  					&board_info_strix_x570_f_gaming),
  	DMI_EXACT_MATCH_ASUS_BOARD_NAME("ROG STRIX X570-I GAMING",
  					&board_info_strix_x570_i_gaming),
 +	DMI_EXACT_MATCH_ASUS_BOARD_NAME("ROG STRIX X670E-A GAMING WIFI",
-+					&board_info_strix_x670e_a_gaming_wifi),
++					&board_info_strix_x670e_e_gaming_wifi),
  	DMI_EXACT_MATCH_ASUS_BOARD_NAME("ROG STRIX X670E-E GAMING WIFI",
  					&board_info_strix_x670e_e_gaming_wifi),
  	DMI_EXACT_MATCH_ASUS_BOARD_NAME("ROG STRIX X670E-I GAMING WIFI",
 
 ---
-base-commit: 75f2c0b3690702c90863c2e138cb5520670845ea
+base-commit: cee9395acd8043be0644b25c34bfa86623f2b935
 change-id: 20260830-asus-x670e-a-hwmon-fix-a6546e0e1472
 
 Best regards,
