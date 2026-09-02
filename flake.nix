@@ -12,18 +12,17 @@
       ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
 
+      kernelSourceDir =
+        let
+          value = builtins.getEnv "KERNEL_SRC";
+        in
+        if value == "" then "${toString ./.}/linux" else value;
+      kernelSourceAvailable = builtins.pathExists "${kernelSourceDir}/Makefile";
       mkLocalKernel =
         pkgs:
         let
           lib = pkgs.lib;
-          sourceDir =
-            let
-              value = builtins.getEnv "KERNEL_SRC";
-            in
-            if value == "" then
-              throw "Set KERNEL_SRC to the absolute Linux source path and evaluate with --impure"
-            else
-              value;
+          sourceDir = kernelSourceDir;
           makefile = builtins.readFile "${sourceDir}/Makefile";
           makeLines = lib.splitString "\n" makefile;
           makeVariable =
@@ -96,19 +95,24 @@
     {
       packages = forAllSystems (
         system:
-        let
-          pkgs = import nixpkgs { inherit system; };
-          kernel = mkLocalKernel pkgs;
-        in
-        {
-          inherit kernel;
-          default = kernel;
-        }
+        if kernelSourceAvailable then
+          let
+            pkgs = import nixpkgs { inherit system; };
+            kernel = mkLocalKernel pkgs;
+          in
+          {
+            inherit kernel;
+            default = kernel;
+          }
+        else
+          { }
       );
 
-      nixosModules.default = { pkgs, ... }: {
-        boot.kernelPackages = pkgs.linuxPackagesFor (mkLocalKernel pkgs);
-      };
+      nixosModules.default =
+        { lib, pkgs, ... }:
+        lib.mkIf kernelSourceAvailable {
+          boot.kernelPackages = pkgs.linuxPackagesFor (mkLocalKernel pkgs);
+        };
 
       formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt-tree);
     };

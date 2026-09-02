@@ -709,7 +709,10 @@ nix flake update kernel-dev
 ```
 
 Normal edits and branch switches under `linux/` do not require a host lock-file
-update. Do not also apply the same source patch through
+update. The module reads `KERNEL_SRC` during impure evaluation and otherwise
+looks for `linux/` under this workspace. If that directory does not contain a
+kernel `Makefile`, the module leaves `boot.kernelPackages` unchanged and the
+flake omits its kernel packages. Do not also apply the same source patch through
 `boot.kernelPatches`. Reconcile any other explicit `boot.kernelPackages`
 assignment in the host config.
 
@@ -824,7 +827,7 @@ for the command and verify the result with `just info` before a long build.
 
 | Variable | Description |
 | --- | --- |
-| `KERNEL_SRC` | Editable Linux checkout; defaults to `linux/`. |
+| `KERNEL_SRC` | Editable Linux checkout; defaults to `linux/`. If the source is unavailable, the flake's kernel outputs are skipped. |
 | `KERNEL_BUILD_PROFILE` | Explicit profile name instead of the branch-derived name. |
 | `KERNEL_BUILD_SOURCE` | Shared generated source-view path. |
 | `KERNEL_BUILD_ROOT` | Parent directory for per-profile build output. |
