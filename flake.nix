@@ -12,8 +12,6 @@
       ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
 
-      # KERNEL_SRC is intentionally impure: it lets every edit in ./linux be
-      # rebuilt without adding or changing anything in that source checkout.
       mkLocalKernel =
         pkgs:
         let
@@ -108,8 +106,6 @@
         }
       );
 
-      # Import this module into a host flake to build a complete NixOS
-      # generation around the local kernel package.
       nixosModules.default = { pkgs, ... }: {
         boot.kernelPackages = pkgs.linuxPackagesFor (mkLocalKernel pkgs);
       };
