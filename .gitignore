@@ -30,3 +30,7 @@ devenv.local.yaml
 /.ripgreprc
 /.zprofile
 /.zshrc
+
+# env files
+.env
+.env.local
