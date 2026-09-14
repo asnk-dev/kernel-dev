@@ -220,10 +220,11 @@ stage: build
 nix-kernel: config
     KERNEL_SRC="{{ build_source }}" KERNEL_CONFIG="{{ kernel_config }}" nix build --impure "git+file://{{ root }}#kernel" --out-link "{{ result_link }}"
 
-# Run nh with this branch profile (build, test, boot, or switch).
-nixos action host_flake host: config
+# Run nh against ../flake (override with KERNEL_HOST_FLAKE/KERNEL_HOST or arguments).
+# The selected host must import the kernel-dev module and set kernelDev.enable = true.
+nixos action="build" host_flake=(env("KERNEL_HOST_FLAKE", root + "/../flake")) host=(env("KERNEL_HOST", `hostname`)): config
     @case "{{ action }}" in build|test|boot|switch) ;; *) echo "action must be build, test, boot, or switch" >&2; exit 2;; esac
-    KERNEL_SRC="{{ build_source }}" KERNEL_CONFIG="{{ kernel_config }}" nh os "{{ action }}" --impure --override-input "{{ flake_input }}" "git+file://{{ root }}" "{{ host_flake }}#{{ host }}"
+    KERNEL_SRC="{{ build_source }}" KERNEL_CONFIG="{{ kernel_config }}" nh os "{{ action }}" --impure --no-write-lock-file --override-input "{{ flake_input }}" "git+file://{{ root }}" --hostname "{{ host }}" "{{ host_flake }}"
 
 # Remove only the current branch profile's build/staging/Nix outputs.
 clean:
